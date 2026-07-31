@@ -60,7 +60,8 @@ Public Class DatabaseModule
                         Dim emp As New Employee()
 
                         emp.EmployeeId = Convert.ToInt32(reader("EmployeeId"))
-                        emp.FullName = reader("FullName").ToString()
+                        Dim rawName As String = reader("FullName").ToString()
+                        emp.FullName = rawName.Replace("  ", " ").Trim()
                         emp.DepartmentId = Convert.ToInt32(reader("DepartmentId"))
                         emp.DepartmentName = reader("DepartmentName").ToString()
 
@@ -73,6 +74,8 @@ Public Class DatabaseModule
 
                         emp.HierarchyLevel = Convert.ToInt32(reader("HierarchyLevel"))
                         emp.NeedsGrouping = Convert.ToBoolean(reader("NeedsGrouping"))
+                        emp.OrgChartMode = Convert.ToInt32(reader("OrgChartMode"))
+                        emp.CardColorHex = GetNullableString(reader("CardColorHex"))
 
                         employeeList.Add(emp)
                     End While

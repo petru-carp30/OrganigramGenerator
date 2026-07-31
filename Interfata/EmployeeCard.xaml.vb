@@ -16,6 +16,10 @@ Public Class EmployeeCard
     Public Event CardSelected As EventHandler(Of Boolean)
 
     Private _isSelected As Boolean = False
+
+    ' NOU: Variabilă care va ține minte culoarea bazei pentru acest card specific
+    Private _culoareBaza As SolidColorBrush = New SolidColorBrush(Colors.Gray)
+
     Public Property IsSelected As Boolean
         Get
             Return _isSelected
@@ -30,7 +34,8 @@ Public Class EmployeeCard
                     CardBorder.BorderBrush = New SolidColorBrush(Colors.Gray)
                     CardBorder.BorderThickness = New Thickness(2)
                 Else
-                    CardBorder.BorderBrush = New SolidColorBrush(Colors.SteelBlue)
+                    ' NOU: Aici nu îl mai facem albastru forțat, ci îi dăm înapoi culoarea lui!
+                    CardBorder.BorderBrush = _culoareBaza
                     CardBorder.BorderThickness = New Thickness(1, 4, 1, 1)
                 End If
             End If
@@ -48,25 +53,50 @@ Public Class EmployeeCard
         NodeData = node
 
         If node.IsGroup Then
+            ' --- ESTE GRUP ---
             UniqueId = $"G_{parentId}_{node.GroupTitle.Replace(" ", "")}"
             NameText.Text = $"{node.PeopleCount}x Employees"
             RoleText.Text = node.GroupTitle
             DivText.Text = ""
-            ImgProfile.DataContext = "👥"
+
+            ' AICI ESTE MAGIA: Ascundem controlul de imagine și arătăm vectorul!
+            ImgProfile.Visibility = Visibility.Collapsed
+            IconGroup.Visibility = Visibility.Visible
+
             CardBorder.BorderBrush = New SolidColorBrush(Colors.Gray)
             CardBorder.BorderThickness = New Thickness(2)
         Else
+            ' --- ESTE ANGAJAT INDIVIDUAL ---
+            ' Aici facem invers: Ne asigurăm că poza e vizibilă și vectorul este ascuns!
+            ImgProfile.Visibility = Visibility.Visible
+            IconGroup.Visibility = Visibility.Collapsed
+
             UniqueId = $"E_{node.EmployeeData.EmployeeId}"
             NameText.Text = node.EmployeeData.FullName
             RoleText.Text = node.EmployeeData.RoleNameEN
 
-            Dim div = If(String.IsNullOrEmpty(node.EmployeeData.DivisionName), "-", node.EmployeeData.DivisionName)
-            Dim dep = If(String.IsNullOrEmpty(node.EmployeeData.DepartmentName), "-", node.EmployeeData.DepartmentName)
-            DivText.Text = $"{div} | {dep}"
-
             ' Căutăm folderul "pics" de pe Desktop
             Dim desktopPath As String = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
             Dim picsFolder As String = Path.Combine(desktopPath, "pics")
+
+            ' --- APLICAREA CULORII HEX (Și salvarea ei în memorie) ---
+            ' Setăm gri-ul ca default din start
+            _culoareBaza = New SolidColorBrush(Colors.Gray)
+
+            If Not String.IsNullOrEmpty(node.EmployeeData.CardColorHex) Then
+                Try
+                    ' Convertim string-ul de tip #HEX într-un SolidColorBrush
+                    Dim brushConv As New BrushConverter()
+                    _culoareBaza = DirectCast(brushConv.ConvertFromString(node.EmployeeData.CardColorHex), SolidColorBrush)
+                Catch ex As Exception
+                    ' Dacă e eroare (ex: a scris cineva un cuvânt invalid în loc de cod HEX), rămâne gri
+                    _culoareBaza = New SolidColorBrush(Colors.Gray)
+                End Try
+            End If
+
+            ' Aplicăm culoarea pe marginea cardului
+            CardBorder.BorderBrush = _culoareBaza
+            CardBorder.BorderThickness = New Thickness(1, 4, 1, 1)
 
             If Directory.Exists(picsFolder) AndAlso node.EmployeeData IsNot Nothing Then
                 ' Luăm ID-ul angajatului (sau PhotoId, poți folosi EmployeeId dacă PhotoId e gol)
@@ -99,15 +129,18 @@ Public Class EmployeeCard
         Dim isCtrlPressed As Boolean = Keyboard.IsKeyDown(Key.LeftCtrl) OrElse Keyboard.IsKeyDown(Key.RightCtrl)
         RaiseEvent CardSelected(Me, isCtrlPressed)
 
-        isDragging = True
-        clickOffset = e.GetPosition(Me)
-        Me.CaptureMouse()
-        Panel.SetZIndex(Me, 999)
-        e.Handled = True
+        ' Începem mutarea DOAR dacă Modul de Editare este pornit!
+        If MainWindow.IsEditMode Then
+            isDragging = True
+            clickOffset = e.GetPosition(Me)
+            Me.CaptureMouse()
+            Panel.SetZIndex(Me, 999)
+            e.Handled = True
+        End If
     End Sub
 
     Protected Overrides Sub OnMouseMove(e As MouseEventArgs)
-        If isDragging Then
+        If isDragging AndAlso MainWindow.IsEditMode Then
             Dim canvasObj As Canvas = TryCast(Me.Parent, Canvas)
             If canvasObj IsNot Nothing Then
                 Dim mousePos = e.GetPosition(canvasObj)
@@ -122,11 +155,7 @@ Public Class EmployeeCard
             Me.ReleaseMouseCapture()
             Panel.SetZIndex(Me, 1)
 
-            Dim cX = Canvas.GetLeft(Me)
-            Dim cY = Canvas.GetTop(Me)
-            Canvas.SetLeft(Me, Math.Round(cX / 20) * 20)
-            Canvas.SetTop(Me, Math.Round(cY / 20) * 20)
-
+            ' Când eliberăm cardul, anunțăm MainWindow ca să verifice dacă l-am aruncat peste altcineva
             RaiseEvent CardMoved(Me, Nothing)
         End If
     End Sub
