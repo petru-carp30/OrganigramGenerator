@@ -12,8 +12,22 @@ Public Class EmployeeCard
     Public Property UniqueId As String
 
     ' Definirea corectă a delegatului pentru evenimente
-    Public Event CardMoved As EventHandler(Of Point?)
     Public Event CardSelected As EventHandler(Of Boolean)
+    Public Event CardMoved As EventHandler(Of Point)    ' trimite delta: (deltaX, deltaY)
+    Public Event DragFinished As EventHandler          ' semnalează sfârșitul drag
+
+    Private lastMousePos As Point
+
+    Private Sub OnMouseDown(e As MouseButtonEventArgs)
+        Dim canvasObj = TryCast(Me.Parent, Canvas)
+        If canvasObj Is Nothing Then Return
+        lastMousePos = e.GetPosition(canvasObj)
+        isDragging = True
+        CaptureMouse()
+    End Sub
+
+
+    Public Property IsEditMode As Boolean = False
 
     Private _isSelected As Boolean = False
 
@@ -130,9 +144,9 @@ Public Class EmployeeCard
         RaiseEvent CardSelected(Me, isCtrlPressed)
 
         ' Începem mutarea DOAR dacă Modul de Editare este pornit!
-        If MainWindow.IsEditMode Then
+        If IsEditMode Then
             isDragging = True
-            clickOffset = e.GetPosition(Me)
+            lastMousePos = e.GetPosition(TryCast(Me.Parent, Canvas))
             Me.CaptureMouse()
             Panel.SetZIndex(Me, 999)
             e.Handled = True
@@ -140,14 +154,19 @@ Public Class EmployeeCard
     End Sub
 
     Protected Overrides Sub OnMouseMove(e As MouseEventArgs)
-        If isDragging AndAlso MainWindow.IsEditMode Then
-            Dim canvasObj As Canvas = TryCast(Me.Parent, Canvas)
-            If canvasObj IsNot Nothing Then
-                Dim mousePos = e.GetPosition(canvasObj)
-                RaiseEvent CardMoved(Me, New Point(mousePos.X - clickOffset.X, mousePos.Y - clickOffset.Y))
-            End If
+        If isDragging AndAlso IsEditMode Then
+            Dim canvasObj = TryCast(Me.Parent, Canvas)
+            If canvasObj Is Nothing Then Return
+
+            Dim currentPos = e.GetPosition(canvasObj)
+            Dim deltaX = currentPos.X - lastMousePos.X
+            Dim deltaY = currentPos.Y - lastMousePos.Y
+            lastMousePos = currentPos
+
+            RaiseEvent CardMoved(Me, New Point(deltaX, deltaY))
         End If
     End Sub
+
 
     Protected Overrides Sub OnMouseLeftButtonUp(e As MouseButtonEventArgs)
         If isDragging Then
@@ -160,5 +179,12 @@ Public Class EmployeeCard
         End If
     End Sub
 
+    Private Sub OnMouseUp(e As MouseButtonEventArgs)
+        If isDragging Then
+            isDragging = False
+            ReleaseMouseCapture()
+            RaiseEvent DragFinished(Me, EventArgs.Empty)
+        End If
+    End Sub
 
 End Class

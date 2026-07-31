@@ -1,5 +1,4 @@
-﻿' File: Employee.vb
-Public Class Employee
+﻿Public Class Employee
     Public Property EmployeeId As Integer
     Public Property FullName As String
     Public Property DivisionId As Integer?

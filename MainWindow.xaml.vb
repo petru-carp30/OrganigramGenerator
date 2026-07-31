@@ -1,52 +1,49 @@
-﻿Imports System.Windows
+﻿Imports System.IO
+Imports System.Windows
 Imports System.Windows.Controls
 Imports System.Windows.Input
 Imports System.Windows.Media
 Imports System.Windows.Shapes
-Imports System.Collections.Generic
-Imports System.IO
-Imports System.Linq
+Imports OrganigramGenerator.DivisionRenderer
+Imports OrganigramGenerator.ConnectionManager
 
 Public Class MainWindow
     Inherits Window
 
     ' --- STRUCTURI PENTRU NOUL SISTEM DE LAYOUT ---
-    Private Class LocalPosition
-        Public Node As OrgChartNode
-        Public X As Double
-        Public Y As Double
-    End Class
-
-    Private Class DivisionLayout
-        Public DivisionName As String
-        Public Width As Double
-        Public Height As Double
-        Public Placements As New List(Of LocalPosition)
-    End Class
-
-    Private Class Connection
-        Public Parent As EmployeeCard
-        Public Child As EmployeeCard
-        Public LineObj As Polyline
-    End Class
-
-    Private Class DivisionGroupContainer
-        Public DivisionKey As String
-        Public ContainerBorder As Border
-        Public IncludedCards As New List(Of EmployeeCard)
-    End Class
-
     Private activeConnections As New List(Of Connection)
     Private ToateCardurile As New List(Of EmployeeCard)
-    Private SelectedCards As New List(Of EmployeeCard)
+    Private ReadOnly SelectedCards As New List(Of EmployeeCard)
+    Private _selectionManager As CardSelectionManager
     Private DivisionContainers As New List(Of DivisionGroupContainer)
-    Public Shared IsEditMode As Boolean = False
+
+
+    Private Property IsEditMode As Boolean = False
     Private FlatEmployeesList As New List(Of Employee) ' Memoria aplicației
+
+    Private _renderer As DivisionRenderer
+    Private ReadOnly _layoutEngine As New LayoutEngine() ' <<< adăugat
 
     Private ReadOnly configFilePath As String = IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "layout_config.txt")
 
     Public Sub New()
         InitializeComponent()
+        _selectionManager = New CardSelectionManager(SelectedCards)
+        ' Nu inițializăm renderer aici; îl creăm în Loaded când OrgCanvas este gata
+    End Sub
+
+    Private Sub MainWindow_Loaded(sender As Object, e As RoutedEventArgs) Handles Me.Loaded
+        ' Asigurăm colecțiile și canvas-ul sunt gata, apoi construim renderer-ul
+        _renderer = New DivisionRenderer(
+            OrgCanvas,
+            ToateCardurile,
+            DivisionContainers,
+            AddressOf OnCardSelected_Handler,
+            AddressOf OnCardMoved_Handler,
+            AddressOf UpdateLines,
+            Function() Me.IsEditMode
+        )
+        _selectionManager = New CardSelectionManager(SelectedCards)
     End Sub
 
     ' --- 1. ZOOM ---
@@ -100,7 +97,7 @@ Public Class MainWindow
         If File.Exists(configFilePath) Then
             DeseneazaDinFisier(finalNodes)
         Else
-            Dim layouts = GenerateDivisionLayouts(finalNodes)
+            Dim layouts = _layoutEngine.GenerateDivisionLayouts(finalNodes)
             PackDivisionsAndDraw(layouts)
         End If
 
@@ -170,10 +167,12 @@ Public Class MainWindow
 
                 ' Generăm matematic layout-ul doar pentru această divizie
                 Dim noduriDivizie = grp.ToList()
-                Dim layoutGenerat = GenerateDivisionLayouts(noduriDivizie)(0) ' Va returna un singur layout
+                Dim layoutGenerat = _layoutEngine.GenerateDivisionLayouts(noduriDivizie)(0)
 
                 For Each pos In layoutGenerat.Placements
                     Dim card As New EmployeeCard()
+                    card.IsEditMode = Me.IsEditMode
+
                     Dim idSef = If(pos.Node.EmployeeData IsNot Nothing AndAlso pos.Node.EmployeeData.ManagerId.HasValue, pos.Node.EmployeeData.ManagerId.Value, 0)
                     card.IncarcaDate(pos.Node, idSef)
 
@@ -193,8 +192,9 @@ Public Class MainWindow
                     divContainer.IncludedCards.Add(card)
                     ToateCardurile.Add(card)
 
-                    AddHandler card.CardSelected, AddressOf OnCardSelected
-                    AddHandler card.CardMoved, AddressOf OnCardMoved
+                    ' Atașăm handler-ele cu semnătura corectă
+                    AddHandler card.CardSelected, AddressOf OnCardSelected_Handler
+                    AddHandler card.CardMoved, AddressOf OnCardMoved_Handler
                 Next
             Else
                 ' =========================================================
@@ -219,8 +219,8 @@ Public Class MainWindow
                     divContainer.IncludedCards.Add(card)
                     ToateCardurile.Add(card)
 
-                    AddHandler card.CardSelected, AddressOf OnCardSelected
-                    AddHandler card.CardMoved, AddressOf OnCardMoved
+                    AddHandler card.CardSelected, AddressOf OnCardSelected_Handler
+                    AddHandler card.CardMoved, AddressOf OnCardMoved_Handler
                 Next
             End If
 
@@ -257,7 +257,7 @@ Public Class MainWindow
                 Dim lastMousePos As Point
 
                 AddHandler border.MouseLeftButtonDown, Sub(sender As Object, e As MouseButtonEventArgs)
-                                                           If MainWindow.IsEditMode Then
+                                                           If Me.IsEditMode Then
                                                                isDraggingDiv = True
                                                                lastMousePos = e.GetPosition(OrgCanvas)
                                                                border.CaptureMouse()
@@ -266,7 +266,7 @@ Public Class MainWindow
                                                        End Sub
 
                 AddHandler border.MouseMove, Sub(sender As Object, e As MouseEventArgs)
-                                                 If isDraggingDiv AndAlso MainWindow.IsEditMode Then
+                                                 If isDraggingDiv AndAlso Me.IsEditMode Then
                                                      Dim currentPos = e.GetPosition(OrgCanvas)
                                                      Dim deltaX = currentPos.X - lastMousePos.X
                                                      Dim deltaY = currentPos.Y - lastMousePos.Y
@@ -455,7 +455,7 @@ Public Class MainWindow
                 .DepartmentName = parentDep,
                 .RoleNameEN = kvp.Key,
                 .EmployeeId = idGrupFictiv,
-                .ManagerId = idManager '
+                .ManagerId = idManager
             }
             idGrupFictiv -= 1
 
@@ -477,176 +477,7 @@ Public Class MainWindow
         Next
     End Sub
 
-    ' --- 4. SISTEMUL NOU: CALCULAREA SPAȚIULUI PENTRU FIECARE DIVIZIE ---
-    ' --- 4. SISTEMUL NOU: CALCULAREA SPAȚIULUI PENTRU FIECARE DIVIZIE (CU WRAP INTERN) ---
-
-    ' O funcție ajutătoare care ne spune dacă managerul are alți manageri sub el, sau doar angajați simpli
-    Private Function HasLocalGrandchildren(node As OrgChartNode, allowedIds As HashSet(Of Integer)) As Boolean
-        Dim subs = node.Subordinates.Where(Function(s) allowedIds.Contains(s.EmployeeData.EmployeeId)).ToList()
-        For Each child In subs
-            Dim grandSubs = child.Subordinates.Where(Function(s) allowedIds.Contains(s.EmployeeData.EmployeeId)).ToList()
-            If grandSubs.Count > 0 Then Return True
-        Next
-        Return False
-    End Function
-
-    Private Function GenerateDivisionLayouts(allNodes As List(Of OrgChartNode)) As List(Of DivisionLayout)
-        Dim groupedNodes = allNodes.GroupBy(Function(n) If(n.EmployeeData IsNot Nothing AndAlso Not String.IsNullOrEmpty(n.EmployeeData.DivisionName), n.EmployeeData.DivisionName, "FĂRĂ DIVIZIE")).ToList()
-        Dim layouts As New List(Of DivisionLayout)
-
-        For Each grp In groupedNodes
-            Dim divLayout As New DivisionLayout With {.DivisionName = grp.Key}
-
-            Dim divNodeIds As New HashSet(Of Integer)(grp.Select(Function(n) n.EmployeeData.EmployeeId))
-            Dim localRoots As New List(Of OrgChartNode)
-
-            For Each n In grp
-                Dim pId = If(n.EmployeeData.ManagerId.HasValue, n.EmployeeData.ManagerId.Value, -1)
-                If Not divNodeIds.Contains(pId) Then
-                    localRoots.Add(n)
-                End If
-            Next
-
-            Dim currentLocalX As Double = 30
-            Dim maxLocalY As Double = 0
-            Dim maxDivWidth As Double = 350
-
-            Dim currentLineStartY As Double = 50
-            Dim currentLineMaxBottom As Double = 50
-
-            For Each root In localRoots
-                Dim rootWidth = GetLocalTreeWidth(root, divNodeIds)
-
-                ' Dacă avem mai multe ramuri într-o divizie (ex. 2 Site Manageri), și ele depășesc 1800px, coboară pe rândul următor în interiorul cutiei
-                If currentLocalX + rootWidth > 1800 AndAlso currentLocalX > 30 Then
-                    If currentLocalX > maxDivWidth Then maxDivWidth = currentLocalX
-                    currentLocalX = 30
-                    currentLineStartY = currentLineMaxBottom + 80
-                    currentLineMaxBottom = currentLineStartY
-                End If
-
-                Dim bottomY = PlaceLocalTree(root, currentLocalX, currentLineStartY, divNodeIds, divLayout.Placements)
-
-                If bottomY > currentLineMaxBottom Then currentLineMaxBottom = bottomY
-                If bottomY > maxLocalY Then maxLocalY = bottomY
-
-                currentLocalX += rootWidth + 40
-            Next
-
-            If currentLocalX > maxDivWidth Then maxDivWidth = currentLocalX
-
-            divLayout.Width = maxDivWidth
-            divLayout.Height = maxLocalY + 30
-            layouts.Add(divLayout)
-        Next
-
-        Return layouts
-    End Function
-
-    Private Function GetLocalTreeWidth(node As OrgChartNode, allowedIds As HashSet(Of Integer)) As Double
-        Dim subs = node.Subordinates.Where(Function(s) allowedIds.Contains(s.EmployeeData.EmployeeId)).ToList()
-        Dim cardWidth As Double = 260
-        Dim spacing As Double = 30
-
-        If subs.Count = 0 Then Return cardWidth
-
-        If HasLocalGrandchildren(node, allowedIds) Then
-            Dim maxRowWidth As Double = 0
-            Dim currentWidth As Double = 0
-            Dim count = 0
-            Dim limitaLatimeDepartament As Double = 1600 ' Când atinge lățimea asta, departamentele coboară pe rândul 2
-
-            For Each s In subs
-                Dim sWidth = GetLocalTreeWidth(s, allowedIds)
-
-                If currentWidth + sWidth > limitaLatimeDepartament AndAlso count > 0 Then
-                    If currentWidth > maxRowWidth Then maxRowWidth = currentWidth
-                    currentWidth = 0
-                    count = 0
-                End If
-
-                currentWidth += sWidth + spacing
-                count += 1
-            Next
-            If currentWidth > maxRowWidth Then maxRowWidth = currentWidth
-
-            Return Math.Max(cardWidth, maxRowWidth - spacing)
-        Else
-            ' Dacă sunt doar muncitori/specialiști, îi punem pe 2 coloane
-            If subs.Count = 1 Then Return cardWidth
-            Return 540 ' (260 lățime + 260 lățime + 20 spațiu)
-        End If
-    End Function
-
-    Private Function PlaceLocalTree(node As OrgChartNode, startX As Double, y As Double, allowedIds As HashSet(Of Integer), ByRef placements As List(Of LocalPosition)) As Double
-        Dim subs = node.Subordinates.Where(Function(s) allowedIds.Contains(s.EmployeeData.EmployeeId)).ToList()
-        Dim treeWidth = GetLocalTreeWidth(node, allowedIds)
-
-        ' Centrăm cardul șefului relativ la lățimea ramurii lui
-        Dim cardX = startX + (treeWidth / 2) - 110 ' 110 = centrul fizic al unui EmployeeCard
-        placements.Add(New LocalPosition With {.Node = node, .X = cardX, .Y = y})
-
-        Dim maxBottom = y + 70
-        Dim childY = y + 120
-
-        If subs.Count = 0 Then Return maxBottom
-
-        Dim spacing As Double = 30
-
-        If HasLocalGrandchildren(node, allowedIds) Then
-            ' --- AȘEZARE DEPARTAMENTE (CU WRAP LA LIMITĂ) ---
-            Dim currentX = startX
-            Dim currentLineStartY = childY
-            Dim currentLineMaxBottom = childY
-            Dim countOnLine = 0
-            Dim limitaLatimeDepartament As Double = 1600
-
-            For Each s In subs
-                Dim sWidth = GetLocalTreeWidth(s, allowedIds)
-
-                If currentX - startX + sWidth > limitaLatimeDepartament AndAlso countOnLine > 0 Then
-                    currentX = startX
-                    currentLineStartY = currentLineMaxBottom + 60
-                    currentLineMaxBottom = currentLineStartY
-                    countOnLine = 0
-                End If
-
-                Dim bottom = PlaceLocalTree(s, currentX, currentLineStartY, allowedIds, placements)
-                If bottom > currentLineMaxBottom Then currentLineMaxBottom = bottom
-                If bottom > maxBottom Then maxBottom = bottom
-
-                currentX += sWidth + spacing
-                countOnLine += 1
-            Next
-        Else
-            ' --- AȘEZARE COMPACTĂ PE 2 COLOANE (PENTRU ANGAJAȚI SIMPLI) ---
-            Dim nextY = childY
-            Dim centerBase = startX + (treeWidth / 2)
-
-            For i As Integer = 0 To subs.Count - 1
-                Dim s = subs(i)
-                Dim isLeft = (i Mod 2 = 0)
-
-                Dim boxStartX As Double
-                If subs.Count = 1 Then
-                    boxStartX = centerBase - 130 ' Centrat perfect
-                Else
-                    boxStartX = If(isLeft, centerBase - 270, centerBase + 10) ' Stânga / Dreapta
-                End If
-
-                Dim bottom = PlaceLocalTree(s, boxStartX, nextY, allowedIds, placements)
-                If bottom > maxBottom Then maxBottom = bottom
-
-                If Not isLeft OrElse i = subs.Count - 1 Then
-                    nextY = maxBottom + 20 ' Coborâm linia cu 20px după ce am completat cele 2 coloane
-                End If
-            Next
-        End If
-
-        Return maxBottom
-    End Function
-
-    Private Sub PackDivisionsAndDraw(layouts As List(Of DivisionLayout))
+    Public Sub PackDivisionsAndDraw(layouts As List(Of DivisionLayout))
         If layouts Is Nothing OrElse layouts.Count = 0 Then Return
 
         ' 1. ETAJUL 1: Identificăm "SITE MANAGEMENT" (Vârful Piramidei)
@@ -692,8 +523,7 @@ Public Class MainWindow
         If siteLayout IsNot Nothing Then
             Dim startX = CenterX - (siteLayout.Width / 2)
             If startX < 50 Then startX = 50 ' Să nu iasă din ecran în stânga
-
-            DrawSingleDivisionBox(siteLayout, startX, currentY)
+            _renderer.DrawSingleDivisionBox(siteLayout, startX, currentY)
             currentY += siteLayout.Height + SPATIU_Y
         End If
 
@@ -706,7 +536,7 @@ Public Class MainWindow
 
             Dim maxMiddleHeight As Double = 0
             For Each div In middleLayouts
-                DrawSingleDivisionBox(div, startX, currentY)
+                _renderer.DrawSingleDivisionBox(div, startX, currentY)
                 If div.Height > maxMiddleHeight Then maxMiddleHeight = div.Height
 
                 startX += div.Width + SPATIU_X ' Avansăm spre dreapta pentru următoarea divizie
@@ -721,99 +551,53 @@ Public Class MainWindow
             Dim startX = CenterX - (biggestLayout.Width / 2)
             If startX < 50 Then startX = 50
 
-            DrawSingleDivisionBox(biggestLayout, startX, currentY)
+            _renderer.DrawSingleDivisionBox(biggestLayout, startX, currentY)
         End If
     End Sub
 
-    Private Sub DrawSingleDivisionBox(div As DivisionLayout, boxX As Double, boxY As Double)
-        Dim border As New Border With {
-            .BorderBrush = New SolidColorBrush(Colors.SteelBlue),
-            .BorderThickness = New Thickness(2),
-            .Background = New SolidColorBrush(Color.FromArgb(20, 70, 130, 180)),
-            .CornerRadius = New CornerRadius(8),
-            .Cursor = Cursors.SizeAll,
-            .Width = div.Width,
-            .Height = div.Height
-        }
+    ' --- 7. MUTAREA INDIVIDUALĂ A CARDURILOR ---
+    Private Sub OnCardSelected_Handler(sender As Object, e As Boolean)
+        Dim card = TryCast(sender, EmployeeCard)
+        If card Is Nothing Then Return
 
-        Dim titlu As New TextBlock With {
-            .Text = $"📁 DIVIZIA: {div.DivisionName.ToUpper()}",
-            .FontWeight = FontWeights.Bold,
-            .FontSize = 13,
-            .Foreground = New SolidColorBrush(Colors.DarkSlateBlue),
-            .Margin = New Thickness(15, 10, 0, 0)
-        }
-        border.Child = titlu
-
-        Canvas.SetLeft(border, boxX)
-        Canvas.SetTop(border, boxY)
-        Panel.SetZIndex(border, -5)
-        OrgCanvas.Children.Add(border)
-
-        Dim divContainer As New DivisionGroupContainer With {
-            .DivisionKey = div.DivisionName,
-            .ContainerBorder = border
-        }
-
-        For Each pos In div.Placements
-            Dim card As New EmployeeCard()
-            Dim idSef = If(pos.Node.EmployeeData.ManagerId.HasValue, pos.Node.EmployeeData.ManagerId.Value, 0)
-            card.IncarcaDate(pos.Node, idSef)
-
-            Canvas.SetLeft(card, boxX + pos.X)
-            Canvas.SetTop(card, boxY + pos.Y)
-
-            OrgCanvas.Children.Add(card)
-            divContainer.IncludedCards.Add(card)
-            ToateCardurile.Add(card)
-
-            AddHandler card.CardSelected, AddressOf OnCardSelected
-            AddHandler card.CardMoved, AddressOf OnCardMoved
-        Next
-
-        ' Logica de drag pentru cutia diviziei (Mod Editare)
-        Dim isDraggingDiv As Boolean = False
-        Dim lastMousePos As Point
-
-        AddHandler border.MouseLeftButtonDown, Sub(sender As Object, e As MouseButtonEventArgs)
-                                                   If MainWindow.IsEditMode Then
-                                                       isDraggingDiv = True
-                                                       lastMousePos = e.GetPosition(OrgCanvas)
-                                                       border.CaptureMouse()
-                                                       e.Handled = True
-                                                   End If
-                                               End Sub
-
-        AddHandler border.MouseMove, Sub(sender As Object, e As MouseEventArgs)
-                                         If isDraggingDiv AndAlso MainWindow.IsEditMode Then
-                                             Dim currentPos = e.GetPosition(OrgCanvas)
-                                             Dim deltaX = currentPos.X - lastMousePos.X
-                                             Dim deltaY = currentPos.Y - lastMousePos.Y
-
-                                             Canvas.SetLeft(border, Canvas.GetLeft(border) + deltaX)
-                                             Canvas.SetTop(border, Canvas.GetTop(border) + deltaY)
-
-                                             For Each card In divContainer.IncludedCards
-                                                 Canvas.SetLeft(card, Canvas.GetLeft(card) + deltaX)
-                                                 Canvas.SetTop(card, Canvas.GetTop(card) + deltaY)
-                                             Next
-
-                                             UpdateLines()
-                                             lastMousePos = currentPos
-                                         End If
-                                     End Sub
-
-        AddHandler border.MouseLeftButtonUp, Sub(sender As Object, e As MouseButtonEventArgs)
-                                                 If isDraggingDiv Then
-                                                     isDraggingDiv = False
-                                                     border.ReleaseMouseCapture()
-                                                 End If
-                                             End Sub
-
-        DivisionContainers.Add(divContainer)
+        Dim ctrlPressed = Keyboard.IsKeyDown(Key.LeftCtrl) OrElse Keyboard.IsKeyDown(Key.RightCtrl)
+        _selectionManager.SelectCard(card, e)
     End Sub
 
-    ' --- 6. DESENAREA LINIILOR (Fără să țină cont de granițele diviziilor) ---
+    Private Sub OnCardMoved_Handler(sender As Object, e As Point)
+        Dim card = TryCast(sender, EmployeeCard)
+        If card Is Nothing Then Return
+
+        Dim deltaX As Double = e.X
+        Dim deltaY As Double = e.Y
+
+        Dim currentX As Double = Canvas.GetLeft(card)
+        Dim currentY As Double = Canvas.GetTop(card)
+
+        Canvas.SetLeft(card, currentX + deltaX)
+        Canvas.SetTop(card, currentY + deltaY)
+
+        UpdateLines()
+    End Sub
+
+
+
+    Private Sub BtnEditMode_Click(sender As Object, e As RoutedEventArgs)
+        IsEditMode = BtnEditMode.IsChecked.GetValueOrDefault()
+        If IsEditMode Then
+            BtnEditMode.Content = "✏️ Mod Editare: PORNIT"
+            BtnEditMode.Background = New SolidColorBrush(Colors.Orange)
+        Else
+            BtnEditMode.Content = "🔒 Mod Editare: OPRIT"
+            BtnEditMode.Background = New SolidColorBrush(Color.FromRgb(248, 113, 113))
+        End If
+
+        ' Actualizăm fiecare card existent
+        For Each card In ToateCardurile
+            card.IsEditMode = IsEditMode
+        Next
+    End Sub
+
     Private Sub ConnectLines(finalNodes As List(Of OrgChartNode))
         For Each childCard In ToateCardurile
             Dim childId = childCard.NodeData.EmployeeData.EmployeeId
@@ -856,113 +640,5 @@ Public Class MainWindow
         Next
     End Sub
 
-    ' --- 7. MUTAREA INDIVIDUALĂ A CARDURILOR ---
-    Private Sub OnCardSelected(sender As Object, isCtrlPressed As Boolean)
-        Dim clickedCard As EmployeeCard = CType(sender, EmployeeCard)
-
-        If Not isCtrlPressed Then
-            If Not SelectedCards.Contains(clickedCard) Then
-                For Each c In SelectedCards
-                    c.IsSelected = False
-                Next
-                SelectedCards.Clear()
-                clickedCard.IsSelected = True
-                SelectedCards.Add(clickedCard)
-            End If
-        Else
-            If SelectedCards.Contains(clickedCard) Then
-                clickedCard.IsSelected = False
-                SelectedCards.Remove(clickedCard)
-            Else
-                clickedCard.IsSelected = True
-                SelectedCards.Add(clickedCard)
-            End If
-        End If
-    End Sub
-
-    Private Sub OnCardMoved(sender As Object, e As Point?)
-        Dim activeCard As EmployeeCard = CType(sender, EmployeeCard)
-
-        If e.HasValue Then
-            ' --- AICI MUTĂM CARDUL FIZIC PE ECRAN ---
-            Dim newPos As Point = e.Value
-            Dim oldX = Canvas.GetLeft(activeCard)
-            Dim oldY = Canvas.GetTop(activeCard)
-            Dim deltaX = newPos.X - oldX
-            Dim deltaY = newPos.Y - oldY
-
-            If SelectedCards.Contains(activeCard) Then
-                For Each card In SelectedCards
-                    If card IsNot activeCard Then
-                        Canvas.SetLeft(card, Canvas.GetLeft(card) + deltaX)
-                        Canvas.SetTop(card, Canvas.GetTop(card) + deltaY)
-                    End If
-                Next
-            End If
-
-            Canvas.SetLeft(activeCard, newPos.X)
-            Canvas.SetTop(activeCard, newPos.Y)
-            UpdateLines()
-
-        Else
-            ' --- AICI AM LĂSAT CARDUL DIN MÂNĂ (DROP) ---
-            If activeCard.NodeData.IsGroup Then Return ' Ignorăm grupurile fictive
-
-            ' Cutia nevăzută a cardului pe care l-am tras
-            Dim rectActive = New Rect(Canvas.GetLeft(activeCard), Canvas.GetTop(activeCard), activeCard.ActualWidth, activeCard.ActualHeight)
-
-            For Each otherCard In ToateCardurile
-                If otherCard IsNot activeCard AndAlso Not otherCard.NodeData.IsGroup Then
-
-                    ' Cutia nevăzută a celuilalt card
-                    Dim rectOther = New Rect(Canvas.GetLeft(otherCard), Canvas.GetTop(otherCard), otherCard.ActualWidth, otherCard.ActualHeight)
-
-                    ' Dacă se suprapun (s-au ciocnit)...
-                    ' Dacă se suprapun (s-au ciocnit)...
-                    If rectActive.IntersectsWith(rectOther) Then
-                        Dim msg = $"Dorești să îl muți pe '{activeCard.NodeData.EmployeeData.FullName}' sub conducerea lui '{otherCard.NodeData.EmployeeData.FullName}'?"
-
-                        If MessageBox.Show(msg, "Confirmare Reatribuire Șef", MessageBoxButton.YesNo, MessageBoxImage.Question) = MessageBoxResult.Yes Then
-                            ' 1. Schimbăm datele în memoria temporară a aplicației
-                            activeCard.NodeData.EmployeeData.ManagerId = otherCard.NodeData.EmployeeData.EmployeeId
-                            activeCard.NodeData.EmployeeData.DivisionName = otherCard.NodeData.EmployeeData.DivisionName
-                            activeCard.NodeData.EmployeeData.DepartmentName = otherCard.NodeData.EmployeeData.DepartmentName
-
-                            ' 2. NOU: Salvăm fizic modificările în fișierul EXCEL!
-                            Dim caleaCatreExcel = "C:\Users\carpp\Desktop\New Microsoft Excel Worksheet (2) (1).xlsx"
-                            Dim excelModule As New ExcelMockModule()
-
-                            excelModule.UpdateEmployeeInExcel(
-                                caleaCatreExcel,
-                                activeCard.NodeData.EmployeeData.EmployeeId,
-                                otherCard.NodeData.EmployeeData.EmployeeId,
-                                otherCard.NodeData.EmployeeData.DivisionName,
-                                otherCard.NodeData.EmployeeData.DepartmentName
-                            )
-
-                            ' 3. Redesenăm din nou organigrama actualizată
-                            RedrawChart()
-                        Else
-                            UpdateLines() ' Doar actualizăm liniile dacă dă cancel
-                        End If
-                        Return
-                    End If
-                End If
-            Next
-
-            UpdateLines()
-        End If
-    End Sub
-
-    Private Sub BtnEditMode_Click(sender As Object, e As RoutedEventArgs)
-        IsEditMode = BtnEditMode.IsChecked.GetValueOrDefault()
-        If IsEditMode Then
-            BtnEditMode.Content = "✏️ Mod Editare: PORNIT"
-            BtnEditMode.Background = New SolidColorBrush(Colors.Orange)
-        Else
-            BtnEditMode.Content = "🔒 Mod Editare: OPRIT"
-            BtnEditMode.Background = New SolidColorBrush(Color.FromRgb(248, 113, 113)) ' Roșu
-        End If
-    End Sub
 
 End Class
