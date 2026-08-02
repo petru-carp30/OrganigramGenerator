@@ -1,4 +1,4 @@
-﻿Imports System.IO
+Imports System.IO
 Imports System.Windows
 Imports System.Windows.Controls
 Imports System.Windows.Input
@@ -23,6 +23,9 @@ Public Class MainWindow
 
     Private _renderer As DivisionRenderer
     Private ReadOnly _layoutEngine As New LayoutEngine() ' <<< adăugat
+
+    ' Adaugă această linie în MainWindow.xaml.vb la nivelul clasei (lângă _layoutEngine)
+    Private ReadOnly _dataOrgModule As New DataOrganizationModule()
 
     Private ReadOnly configFilePath As String = IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "layout_config.txt")
 
@@ -77,6 +80,7 @@ Public Class MainWindow
         RedrawChart()
     End Sub
 
+    ' Actualizează metoda RedrawChart cu noul apel
     Private Sub RedrawChart()
         OrgCanvas.Children.Clear()
         activeConnections.Clear()
@@ -87,7 +91,9 @@ Public Class MainWindow
         CanvasScale.ScaleX = 1.0
         CanvasScale.ScaleY = 1.0
 
-        Dim roots = ConstruiesteArboreNoduri(FlatEmployeesList)
+        ' AICI S-A MODIFICAT APELUL: Apelăm clasa de organizare a datelor
+        Dim roots = _dataOrgModule.ConstruiesteArboreNoduri(FlatEmployeesList)
+
         Dim finalNodes As New List(Of OrgChartNode)
         For Each r In roots
             CollectAllNodes(r, finalNodes)
@@ -126,9 +132,6 @@ Public Class MainWindow
         Dim groupedNodes = finalNodes.GroupBy(Function(n) If(n.EmployeeData IsNot Nothing AndAlso Not String.IsNullOrEmpty(n.EmployeeData.DivisionName), n.EmployeeData.DivisionName, "FĂRĂ DIVIZIE")).ToList()
 
         For Each grp In groupedNodes
-            Dim divContainer As New DivisionGroupContainer With {.DivisionKey = grp.Key}
-
-            ' Aflăm dacă această divizie are oameni noi și unde era poziționată pe ecran
             Dim areOameniNoi As Boolean = False
             Dim minX_Salvat As Double = Double.MaxValue
             Dim minY_Salvat As Double = Double.MaxValue
@@ -138,160 +141,62 @@ Public Class MainWindow
                 Dim tempUniqueId = If(node.IsGroup, $"G_{idSef}_{node.GroupTitle.Replace(" ", "")}", $"E_{node.EmployeeData.EmployeeId}")
 
                 If Not coordonateSalvate.ContainsKey(tempUniqueId) Then
-                    areOameniNoi = True ' Am depistat un om nou! Trebuie să restructurăm divizia.
+                    areOameniNoi = True
                 Else
-                    ' Salvăm colțul stânga-sus al diviziei pentru a ști unde să o punem la loc după restructurare
                     Dim savedPos = coordonateSalvate(tempUniqueId)
                     If savedPos.X < minX_Salvat Then minX_Salvat = savedPos.X
                     If savedPos.Y < minY_Salvat Then minY_Salvat = savedPos.Y
                 End If
             Next
 
-            ' Variabile pentru desenarea finală a cutiei diviziei
-            Dim minX As Double = Double.MaxValue
-            Dim minY As Double = Double.MaxValue
-            Dim maxX As Double = Double.MinValue
-            Dim maxY As Double = Double.MinValue
-
             If areOameniNoi Then
-                ' =========================================================
                 ' CAZUL 1: DIVIZIA ARE OAMENI NOI -> RECALCULARE MATEMATICĂ
-                ' =========================================================
-
-                ' Dacă e o divizie cu totul nouă, o punem pe ecran jos
                 If minX_Salvat = Double.MaxValue Then
                     minX_Salvat = defaultNewX
                     minY_Salvat = defaultNewY
                     defaultNewY += 300
                 End If
 
-                ' Generăm matematic layout-ul doar pentru această divizie
                 Dim noduriDivizie = grp.ToList()
                 Dim layoutGenerat = _layoutEngine.GenerateDivisionLayouts(noduriDivizie)(0)
-
-                For Each pos In layoutGenerat.Placements
-                    Dim card As New EmployeeCard()
-                    card.IsEditMode = Me.IsEditMode
-
-                    Dim idSef = If(pos.Node.EmployeeData IsNot Nothing AndAlso pos.Node.EmployeeData.ManagerId.HasValue, pos.Node.EmployeeData.ManagerId.Value, 0)
-                    card.IncarcaDate(pos.Node, idSef)
-
-                    ' Plasăm cardul folosind coordonata de bază a diviziei + aranjamentul perfect calculat
-                    Dim finalX = minX_Salvat + pos.X - 30 ' -30 ca să anulăm padding-ul standard din funcție
-                    Dim finalY = minY_Salvat + pos.Y - 50
-
-                    Canvas.SetLeft(card, finalX)
-                    Canvas.SetTop(card, finalY)
-
-                    If finalX < minX Then minX = finalX
-                    If finalY < minY Then minY = finalY
-                    If finalX + 220 > maxX Then maxX = finalX + 260
-                    If finalY + 65 > maxY Then maxY = finalY + 100
-
-                    OrgCanvas.Children.Add(card)
-                    divContainer.IncludedCards.Add(card)
-                    ToateCardurile.Add(card)
-
-                    ' Atașăm handler-ele cu semnătura corectă
-                    AddHandler card.CardSelected, AddressOf OnCardSelected_Handler
-                    AddHandler card.CardMoved, AddressOf OnCardMoved_Handler
-                Next
+                _renderer.DrawSingleDivisionBox(layoutGenerat, minX_Salvat - 30, minY_Salvat - 50)
             Else
-                ' =========================================================
                 ' CAZUL 2: DIVIZIA ESTE INTACTĂ -> FOLOSIM POZIȚIILE SALVATE
-                ' =========================================================
+                Dim minX As Double = Double.MaxValue
+                Dim minY As Double = Double.MaxValue
+                Dim maxX As Double = Double.MinValue
+                Dim maxY As Double = Double.MinValue
+
+                Dim savedPlacements As New List(Of LocalPosition)()
+
                 For Each node In grp
-                    Dim card As New EmployeeCard()
                     Dim idSef = If(node.EmployeeData IsNot Nothing AndAlso node.EmployeeData.ManagerId.HasValue, node.EmployeeData.ManagerId.Value, 0)
-                    card.IncarcaDate(node, idSef)
-
-                    Dim pozitie = coordonateSalvate(card.UniqueId)
-
-                    Canvas.SetLeft(card, pozitie.X)
-                    Canvas.SetTop(card, pozitie.Y)
+                    Dim tempUniqueId = If(node.IsGroup, $"G_{idSef}_{node.GroupTitle.Replace(" ", "")}", $"E_{node.EmployeeData.EmployeeId}")
+                    Dim pozitie = coordonateSalvate(tempUniqueId)
 
                     If pozitie.X < minX Then minX = pozitie.X
                     If pozitie.Y < minY Then minY = pozitie.Y
                     If pozitie.X + 220 > maxX Then maxX = pozitie.X + 260
                     If pozitie.Y + 65 > maxY Then maxY = pozitie.Y + 100
-
-                    OrgCanvas.Children.Add(card)
-                    divContainer.IncludedCards.Add(card)
-                    ToateCardurile.Add(card)
-
-                    AddHandler card.CardSelected, AddressOf OnCardSelected_Handler
-                    AddHandler card.CardMoved, AddressOf OnCardMoved_Handler
                 Next
-            End If
 
-            ' 3. Desenăm cutia Diviziei în spatele cardurilor (Identic pentru ambele cazuri)
-            If minX <> Double.MaxValue Then
+                For Each node In grp
+                    Dim idSef = If(node.EmployeeData IsNot Nothing AndAlso node.EmployeeData.ManagerId.HasValue, node.EmployeeData.ManagerId.Value, 0)
+                    Dim tempUniqueId = If(node.IsGroup, $"G_{idSef}_{node.GroupTitle.Replace(" ", "")}", $"E_{node.EmployeeData.EmployeeId}")
+                    Dim pozitie = coordonateSalvate(tempUniqueId)
+
+                    savedPlacements.Add(New LocalPosition With {.Node = node, .X = pozitie.X - minX, .Y = pozitie.Y - minY})
+                Next
+
                 Dim padding As Double = 35
-                Dim border As New Border With {
-                    .BorderBrush = New SolidColorBrush(Colors.SteelBlue),
-                    .BorderThickness = New Thickness(2),
-                    .Background = New SolidColorBrush(Color.FromArgb(20, 70, 130, 180)),
-                    .CornerRadius = New CornerRadius(8),
-                    .Cursor = Cursors.SizeAll,
+                Dim divLayout As New DivisionLayout With {
+                    .DivisionName = grp.Key,
                     .Width = Math.Max(350, (maxX - minX) + padding * 2),
-                    .Height = Math.Max(100, (maxY - minY) + padding * 2)
+                    .Height = Math.Max(100, (maxY - minY) + padding * 2),
+                    .Placements = savedPlacements
                 }
 
-                Dim titlu As New TextBlock With {
-                    .Text = $"📁 DIVIZIA: {grp.Key.ToUpper()}",
-                    .FontWeight = FontWeights.Bold,
-                    .FontSize = 13,
-                    .Foreground = New SolidColorBrush(Colors.DarkSlateBlue),
-                    .Margin = New Thickness(15, 10, 0, 0)
-                }
-                border.Child = titlu
-
-                Canvas.SetLeft(border, minX - padding)
-                Canvas.SetTop(border, minY - padding)
-                Panel.SetZIndex(border, -5)
-                OrgCanvas.Children.Insert(0, border)
-
-                divContainer.ContainerBorder = border
-
-                Dim isDraggingDiv As Boolean = False
-                Dim lastMousePos As Point
-
-                AddHandler border.MouseLeftButtonDown, Sub(sender As Object, e As MouseButtonEventArgs)
-                                                           If Me.IsEditMode Then
-                                                               isDraggingDiv = True
-                                                               lastMousePos = e.GetPosition(OrgCanvas)
-                                                               border.CaptureMouse()
-                                                               e.Handled = True
-                                                           End If
-                                                       End Sub
-
-                AddHandler border.MouseMove, Sub(sender As Object, e As MouseEventArgs)
-                                                 If isDraggingDiv AndAlso Me.IsEditMode Then
-                                                     Dim currentPos = e.GetPosition(OrgCanvas)
-                                                     Dim deltaX = currentPos.X - lastMousePos.X
-                                                     Dim deltaY = currentPos.Y - lastMousePos.Y
-
-                                                     Canvas.SetLeft(border, Canvas.GetLeft(border) + deltaX)
-                                                     Canvas.SetTop(border, Canvas.GetTop(border) + deltaY)
-
-                                                     For Each c In divContainer.IncludedCards
-                                                         Canvas.SetLeft(c, Canvas.GetLeft(c) + deltaX)
-                                                         Canvas.SetTop(c, Canvas.GetTop(c) + deltaY)
-                                                     Next
-
-                                                     UpdateLines()
-                                                     lastMousePos = currentPos
-                                                 End If
-                                             End Sub
-
-                AddHandler border.MouseLeftButtonUp, Sub(sender As Object, e As MouseButtonEventArgs)
-                                                         If isDraggingDiv Then
-                                                             isDraggingDiv = False
-                                                             border.ReleaseMouseCapture()
-                                                         End If
-                                                     End Sub
-
-                DivisionContainers.Add(divContainer)
+                _renderer.DrawSingleDivisionBox(divLayout, minX, minY)
             End If
         Next
     End Sub
@@ -348,128 +253,6 @@ Public Class MainWindow
         End If
     End Sub
 
-    ' --- 3. LOGICA ARBORELUI (Neschimbată, funcționează perfect) ---
-    Private Function ConstruiesteArboreNoduri(flatList As List(Of Employee)) As List(Of OrgChartNode)
-        Dim dict As New Dictionary(Of Integer, OrgChartNode)
-        Dim roots As New List(Of OrgChartNode)
-        Dim assigned As New HashSet(Of Integer)
-
-        ' PASUL MODIFICAT: Excludem complet angajații cu OrgChartMode = -1
-        For Each emp In flatList
-            If emp.OrgChartMode <> -1 Then
-                dict.Add(emp.EmployeeId, New OrgChartNode With {.EmployeeData = emp})
-            End If
-        Next
-
-        For Each node In dict.Values
-            Dim mId = node.EmployeeData.ManagerId
-            If mId.HasValue AndAlso dict.ContainsKey(mId.Value) Then
-                dict(mId.Value).Subordinates.Add(node)
-                assigned.Add(node.EmployeeData.EmployeeId)
-            End If
-        Next
-
-        Dim departamentManagers As New Dictionary(Of String, OrgChartNode)
-        For Each node In dict.Values
-            Dim emp = node.EmployeeData
-            Dim rol = If(emp.RoleNameEN, "").ToUpper()
-            Dim isManager = rol.Contains("MANAGER") OrElse rol.Contains("HEAD") OrElse rol.Contains("CHIEF") OrElse rol.Contains("SUPERVISOR") OrElse node.Subordinates.Count > 0
-
-            Dim cheieDep = $"{emp.DivisionName}|{emp.DepartmentName}"
-            If isManager AndAlso Not departamentManagers.ContainsKey(cheieDep) Then
-                departamentManagers.Add(cheieDep, node)
-            End If
-        Next
-
-        For Each node In dict.Values
-            Dim emp = node.EmployeeData
-            Dim rol = If(emp.RoleNameEN, "").ToUpper()
-
-            If rol.Contains("SITE MANAGER") OrElse emp.ManagerId = -1 Then
-                roots.Add(node)
-                assigned.Add(emp.EmployeeId)
-                Continue For
-            End If
-
-            If Not assigned.Contains(emp.EmployeeId) Then
-                Dim cheieDep = $"{emp.DivisionName}|{emp.DepartmentName}"
-                If departamentManagers.ContainsKey(cheieDep) AndAlso departamentManagers(cheieDep).EmployeeData.EmployeeId <> emp.EmployeeId Then
-                    departamentManagers(cheieDep).Subordinates.Add(node)
-                    assigned.Add(emp.EmployeeId)
-                Else
-                    roots.Add(node)
-                    assigned.Add(emp.EmployeeId)
-                End If
-            End If
-        Next
-
-        For Each root In roots
-            ProceseazaRegulaAfisare(root)
-        Next
-
-        Return roots
-    End Function
-
-    Private Sub ProceseazaRegulaAfisare(parentNode As OrgChartNode)
-        Dim noduriDePastrat As New List(Of OrgChartNode)
-        Dim grupuriAscunse As New Dictionary(Of String, Integer)
-
-        Dim parentDiv = If(parentNode.EmployeeData IsNot Nothing, parentNode.EmployeeData.DivisionName, "CONSTRUCTION DIVISION")
-        Dim parentDep = If(parentNode.EmployeeData IsNot Nothing, parentNode.EmployeeData.DepartmentName, "")
-
-        ' --- NOU: Păstrăm ID-ul managerului pentru a-l putea da mai departe grupurilor ---
-        Dim idManager = If(parentNode.EmployeeData IsNot Nothing, parentNode.EmployeeData.EmployeeId, 0)
-
-        For Each child In parentNode.Subordinates
-            If child.EmployeeData IsNot Nothing AndAlso child.EmployeeData.OrgChartMode = 0 Then
-                Dim toateDatele = $"{child.EmployeeData.RoleNameEN} {child.EmployeeData.DepartmentName} {child.EmployeeData.FullName}".ToUpper()
-                Dim titluGrup As String = "WORKERS"
-
-                If toateDatele.Contains("CLEAN") Then
-                    titluGrup = "CLEANING DEPT."
-                ElseIf toateDatele.Contains("UNSKILLED") Then
-                    titluGrup = "UNSKILLED WORKERS"
-                ElseIf toateDatele.Contains("SKILLED") OrElse toateDatele.Contains("WELDER") OrElse toateDatele.Contains("PLUMBER") OrElse toateDatele.Contains("MECHANIC") Then
-                    titluGrup = "SKILLED WORKERS"
-                ElseIf Not String.IsNullOrEmpty(child.EmployeeData.DepartmentName) Then
-                    titluGrup = child.EmployeeData.DepartmentName.ToUpper() & " WORKERS"
-                End If
-
-                If grupuriAscunse.ContainsKey(titluGrup) Then
-                    grupuriAscunse(titluGrup) += 1
-                Else
-                    grupuriAscunse.Add(titluGrup, 1)
-                End If
-            Else
-                ProceseazaRegulaAfisare(child)
-                noduriDePastrat.Add(child)
-            End If
-        Next
-
-        ' Folosim un ID negativ care scade, ca fiecare grup să aibă propriul lui ID unic pe panou
-        Dim idGrupFictiv As Integer = -1000
-
-        For Each kvp In grupuriAscunse
-            Dim groupEmp As New Employee With {
-                .DivisionName = parentDiv,
-                .DepartmentName = parentDep,
-                .RoleNameEN = kvp.Key,
-                .EmployeeId = idGrupFictiv,
-                .ManagerId = idManager
-            }
-            idGrupFictiv -= 1
-
-            noduriDePastrat.Add(New OrgChartNode With {
-                .IsGroup = True,
-                .PeopleCount = kvp.Value,
-                .GroupTitle = kvp.Key,
-                .EmployeeData = groupEmp
-            })
-        Next
-
-        parentNode.Subordinates = noduriDePastrat
-    End Sub
-
     Private Sub CollectAllNodes(node As OrgChartNode, ByRef list As List(Of OrgChartNode))
         list.Add(node)
         For Each child In node.Subordinates
@@ -481,10 +264,10 @@ Public Class MainWindow
         If layouts Is Nothing OrElse layouts.Count = 0 Then Return
 
         ' 1. ETAJUL 1: Identificăm "SITE MANAGEMENT" (Vârful Piramidei)
-        Dim siteLayout = layouts.FirstOrDefault(Function(l) l.DivisionName.ToUpper().Contains("SITE"))
+        Dim siteLayout = layouts.FirstOrDefault(Function(l) l.DivisionName.ToUpper().Contains("SITE MANAGEMENT"))
 
         ' 2. Eliminăm Site Management din lista temporară pentru a le sorta pe restul
-        Dim remainingLayouts = layouts.Where(Function(l) Not l.DivisionName.ToUpper().Contains("SITE")).ToList()
+        Dim remainingLayouts = layouts.Where(Function(l) Not l.DivisionName.ToUpper().Contains("SITE MANAGEMENT")).ToList()
 
         ' 3. ETAJUL 3: Găsim divizia cea mai mare (Baza Piramidei).
         ' Folosim Height (înălțimea cutiei) ca să determinăm care are cei mai mulți oameni pe verticală
@@ -561,7 +344,14 @@ Public Class MainWindow
         If card Is Nothing Then Return
 
         Dim ctrlPressed = Keyboard.IsKeyDown(Key.LeftCtrl) OrElse Keyboard.IsKeyDown(Key.RightCtrl)
-        _selectionManager.SelectCard(card, e)
+
+        ' Dacă cardul e deja selectat într-o multi-selecție și NU se ține Ctrl,
+        ' nu deselectăm restul — permitem drag-ul direct al grupului.
+        If Not ctrlPressed AndAlso SelectedCards.Count > 1 AndAlso SelectedCards.Contains(card) Then
+            Return
+        End If
+
+        _selectionManager.SelectCard(card, ctrlPressed)
     End Sub
 
     Private Sub OnCardMoved_Handler(sender As Object, e As Point)
@@ -571,13 +361,47 @@ Public Class MainWindow
         Dim deltaX As Double = e.X
         Dim deltaY As Double = e.Y
 
-        Dim currentX As Double = Canvas.GetLeft(card)
-        Dim currentY As Double = Canvas.GetTop(card)
+        ' Determinăm lista de carduri care trebuie mutate
+        Dim cardsToMove As New HashSet(Of EmployeeCard)
 
-        Canvas.SetLeft(card, currentX + deltaX)
-        Canvas.SetTop(card, currentY + deltaY)
+        If SelectedCards.Count > 1 AndAlso SelectedCards.Contains(card) Then
+            ' CAZUL 1: Multi-selecție cu Ctrl+Click -> mutăm toate cardurile selectate
+            For Each sc In SelectedCards
+                cardsToMove.Add(sc)
+            Next
+        Else
+            ' CAZUL 2: Un singur card -> mutăm cardul + toți subalternii recursiv
+            cardsToMove.Add(card)
+            CollectSubordinateCards(card, cardsToMove)
+        End If
+
+        ' Aplicăm delta pe toate cardurile adunate
+        For Each c In cardsToMove
+            Canvas.SetLeft(c, Canvas.GetLeft(c) + deltaX)
+            Canvas.SetTop(c, Canvas.GetTop(c) + deltaY)
+        Next
 
         UpdateLines()
+    End Sub
+
+    ''' <summary>
+    ''' Găsește recursiv toate cardurile subalterni (pe baza ManagerId) și le adaugă în set.
+    ''' </summary>
+    Private Sub CollectSubordinateCards(parentCard As EmployeeCard, ByRef result As HashSet(Of EmployeeCard))
+        If parentCard.NodeData Is Nothing OrElse parentCard.NodeData.EmployeeData Is Nothing Then Return
+        Dim parentId = parentCard.NodeData.EmployeeData.EmployeeId
+
+        For Each otherCard In ToateCardurile
+            If result.Contains(otherCard) Then Continue For
+            If otherCard.NodeData Is Nothing OrElse otherCard.NodeData.EmployeeData Is Nothing Then Continue For
+
+            If otherCard.NodeData.EmployeeData.ManagerId.HasValue AndAlso
+               otherCard.NodeData.EmployeeData.ManagerId.Value = parentId Then
+                result.Add(otherCard)
+                ' Recursiv: colectăm și subalternii subalternului
+                CollectSubordinateCards(otherCard, result)
+            End If
+        Next
     End Sub
 
 
@@ -599,45 +423,11 @@ Public Class MainWindow
     End Sub
 
     Private Sub ConnectLines(finalNodes As List(Of OrgChartNode))
-        For Each childCard In ToateCardurile
-            Dim childId = childCard.NodeData.EmployeeData.EmployeeId
-            Dim managerId = childCard.NodeData.EmployeeData.ManagerId
-
-            If managerId.HasValue AndAlso managerId.Value > 0 Then
-                ' Căutăm cardul managerului
-                Dim managerCard = ToateCardurile.FirstOrDefault(Function(c) Not c.NodeData.IsGroup AndAlso c.NodeData.EmployeeData.EmployeeId = managerId.Value)
-
-                If managerCard IsNot Nothing Then
-                    Dim legatura As New Polyline With {
-                        .Stroke = New SolidColorBrush(Colors.Gray),
-                        .StrokeThickness = 1.5,
-                        .StrokeLineJoin = PenLineJoin.Round
-                    }
-                    Panel.SetZIndex(legatura, -2)
-                    OrgCanvas.Children.Add(legatura)
-
-                    activeConnections.Add(New Connection With {.Parent = managerCard, .Child = childCard, .LineObj = legatura})
-                End If
-            End If
-        Next
-        UpdateLines()
+        ConnectionManager.ConnectLines(OrgCanvas, ToateCardurile, activeConnections)
     End Sub
 
     Private Sub UpdateLines()
-        For Each conn In activeConnections
-            Dim pX = Canvas.GetLeft(conn.Parent) + 110
-            Dim pY = Canvas.GetTop(conn.Parent) + 65
-            Dim cX = Canvas.GetLeft(conn.Child) + 110
-            Dim cY = Canvas.GetTop(conn.Child)
-
-            conn.LineObj.Points.Clear()
-            Dim cotituraY = cY - 15
-
-            conn.LineObj.Points.Add(New Point(pX, pY))
-            conn.LineObj.Points.Add(New Point(pX, cotituraY))
-            conn.LineObj.Points.Add(New Point(cX, cotituraY))
-            conn.LineObj.Points.Add(New Point(cX, cY))
-        Next
+        ConnectionManager.UpdateLines(activeConnections)
     End Sub
 
 

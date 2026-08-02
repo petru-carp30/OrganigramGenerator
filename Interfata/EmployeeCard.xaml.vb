@@ -1,4 +1,4 @@
-﻿Imports System.IO
+Imports System.IO
 Imports System.Windows
 Imports System.Windows.Controls
 Imports System.Windows.Input
@@ -18,7 +18,8 @@ Public Class EmployeeCard
 
     Private lastMousePos As Point
 
-    Private Sub OnMouseDown(e As MouseButtonEventArgs)
+    Protected Overrides Sub OnMouseDown(e As MouseButtonEventArgs)
+        MyBase.OnMouseDown(e)
         Dim canvasObj = TryCast(Me.Parent, Canvas)
         If canvasObj Is Nothing Then Return
         lastMousePos = e.GetPosition(canvasObj)
@@ -179,7 +180,8 @@ Public Class EmployeeCard
         End If
     End Sub
 
-    Private Sub OnMouseUp(e As MouseButtonEventArgs)
+    Protected Overrides Sub OnMouseUp(e As MouseButtonEventArgs)
+        MyBase.OnMouseUp(e)
         If isDragging Then
             isDragging = False
             ReleaseMouseCapture()
