@@ -11,16 +11,16 @@ Public Class DatabaseModule
         Dim employeeList As New List(Of Employee)()
 
         Dim querySql As String = "
-            WITH DepartmentHierarchy AS (
-                SELECT csID, csName, csParrentID, csHeadID
-                FROM [DEVS-AVAX-RO].[dbo].[CompanyStructures]
-                WHERE csID = 1
-                UNION ALL
-                SELECT child.csID, child.csName, child.csParrentID, child.csHeadID
-                FROM [DEVS-AVAX-RO].[dbo].[CompanyStructures] as child
+            WITH DepartmentHierarchy AS (    
+                SELECT csID, csName, csParrentID, csHeadID    
+                FROM [DEVS-AVAX-RO].[dbo].[CompanyStructures]    
+                WHERE csID = 1    
+                UNION ALL    
+                SELECT child.csID, child.csName, child.csParrentID, child.csHeadID    
+                FROM [DEVS-AVAX-RO].[dbo].[CompanyStructures] as child    
                 INNER JOIN DepartmentHierarchy parent ON child.csParrentID = parent.csID
             )
-            SELECT 
+            SELECT     
                 p.pID AS EmployeeId,
                 LTRIM(RTRIM(ISNULL(p.pFirstName, '') + ' ' + ISNULL(p.pMidName, '') + ' ' + ISNULL(p.pLastName, ''))) AS FullName,
                 r.hrInternalRoleID AS DivisionId,
@@ -31,18 +31,11 @@ Public Class DatabaseModule
                 p.mID AS ManagerId,
                 rl.roleID AS RoleId,
                 rl.roleName AS RoleNameEN,
-                CASE 
-                    WHEN UPPER(rl.roleName) LIKE '%SITE MANAGER%' THEN 0
-                    WHEN UPPER(rl.roleName) LIKE '%MANAGER%' OR UPPER(rl.roleName) LIKE '%HEAD%' OR UPPER(rl.roleName) LIKE '%CHIEF%' THEN 1
-                    WHEN UPPER(rl.roleName) LIKE '%ENGINEER%' OR UPPER(rl.roleName) LIKE '%FOREMAN%' OR UPPER(rl.roleName) LIKE '%SUPERVISOR%' OR UPPER(rl.roleName) LIKE '%COORDINATOR%' THEN 2
-                    WHEN UPPER(rl.roleName) LIKE '%SPECIALIST%' OR UPPER(rl.roleName) LIKE '%STOREKEEPER%' OR UPPER(rl.roleName) LIKE '%ADMIN%' OR UPPER(rl.roleName) LIKE '%IT%' OR UPPER(rl.roleName) LIKE '%INSPECTOR%' THEN 3
-                    WHEN UPPER(rl.roleName) LIKE '%WORKER%' OR UPPER(rl.roleName) LIKE '%CARPENTER%' OR UPPER(rl.roleName) LIKE '%INSTALLER%' OR UPPER(rl.roleName) LIKE '%WELDER%' OR UPPER(rl.roleName) LIKE '%CLEANING%' OR UPPER(rl.roleName) LIKE '%DRIVER%' THEN 4
-                    ELSE 99
-                END AS HierarchyLevel,
-                CASE 
-                    WHEN UPPER(rl.roleName) LIKE '%WORKER%' OR UPPER(rl.roleName) LIKE '%CARPENTER%' OR UPPER(rl.roleName) LIKE '%INSTALLER%' OR UPPER(rl.roleName) LIKE '%WELDER%' THEN 1
-                    ELSE 0
-                END AS NeedsGrouping
+    
+                -- Preluăm direct valorile reale din baza de date pentru aplicație:
+                p.pOrgChartMode AS OrgChartMode,
+                p.pOrgCharColorHex AS CardColorHex
+
             FROM [DEVS-AVAX-RO].[dbo].[People] as p
             INNER JOIN DepartmentHierarchy d ON p.dID = d.csID
             LEFT JOIN [DEVS-AVAX-RO].[dbo].[HR_InternalRoles] r ON p.hrIntRoleID = r.hrInternalRoleID

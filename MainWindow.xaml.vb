@@ -69,7 +69,7 @@ Public Class MainWindow
     ' --- 2. ÎNCĂRCAREA ORGANIGRAMEI ---
     Private Sub BtnLoad_Click(sender As Object, e As RoutedEventArgs) Handles BtnLoad.Click
         Dim excelModule As New ExcelMockModule()
-        Dim caleaCatreExcel = "C:\Users\carpp\Desktop\people.xlsx"
+        Dim caleaCatreExcel = "C:\Users\carpp\Desktop\people1.xlsx"
 
         Dim caleaLayoutConfig = configFilePath
 
