@@ -77,6 +77,13 @@ Public Class EmployeeCard
             UniqueId = $"E_{node.EmployeeData.EmployeeId}"
             NameText.Text = node.EmployeeData.FullName
             RoleText.Text = node.EmployeeData.RoleNameEN
+            If String.IsNullOrWhiteSpace(node.EmployeeData.DepartmentName) Then
+                DivText.Text = ""
+                DivText.Visibility = Visibility.Collapsed
+            Else
+                DivText.Text = node.EmployeeData.DepartmentName
+                DivText.Visibility = Visibility.Visible
+            End If
 
             ' Căutăm folderul "pics" de pe Desktop
             Dim desktopPath As String = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)

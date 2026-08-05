@@ -36,7 +36,7 @@
                 <TextBlock x:Name="RoleText" Text="FUNCȚIE" FontSize="9" Foreground="#64748b" TextWrapping="Wrap" Margin="0,1,0,0"/>
 
                 <!-- Divizia și Departamentul -->
-                <TextBlock x:Name="DivText" Text="Divizie | Departament" FontSize="9" Foreground="#0284c7" FontWeight="SemiBold" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="DivText" Text="" FontSize="9" Foreground="#0284c7" FontWeight="SemiBold" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
         </Grid>
     </Border>
