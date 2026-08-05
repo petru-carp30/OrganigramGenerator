@@ -16,6 +16,8 @@ Public Class MainWindow
     Private ReadOnly SelectedCards As New List(Of EmployeeCard)
     Private _selectionManager As CardSelectionManager
     Private DivisionContainers As New List(Of DivisionGroupContainer)
+    Private _employeeRepository As IEmployeeRepository
+    Private _dragDropService As DragDropService
 
 
     Private Property IsEditMode As Boolean = False
@@ -25,7 +27,7 @@ Public Class MainWindow
     Private ReadOnly _layoutEngine As New LayoutEngine() ' <<< adăugat
 
     ' Adaugă această linie în MainWindow.xaml.vb la nivelul clasei (lângă _layoutEngine)
-    Private ReadOnly _dataOrgModule As New DataOrganizationModule()
+    Private ReadOnly _dataOrgModule As New OrganizationChartService()
 
     Private ReadOnly configFilePath As String = IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "layout_config.txt")
 
@@ -67,21 +69,31 @@ Public Class MainWindow
     End Sub
 
     ' --- 2. ÎNCĂRCAREA ORGANIGRAMEI ---
-    Private Sub BtnLoad_Click(sender As Object, e As RoutedEventArgs) Handles BtnLoad.Click
-        Dim excelModule As New ExcelMockModule()
-        Dim caleaCatreExcel = "C:\Users\carpp\Desktop\people1.xlsx"
+    Private Async Sub BtnLoad_Click(sender As Object, e As RoutedEventArgs) Handles BtnLoad.Click
+        Dim caleaCatreExcel As String = "C:\Users\carpp\Desktop\people1.xlsx"
 
-        Dim caleaLayoutConfig = configFilePath
+        _employeeRepository = New ExcelEmployeeRepository(caleaCatreExcel)
+        Dim validationService As New HierarchyValidationService()
+        Dim reassignService As New ReassignEmployeeService(_employeeRepository, validationService)
 
-        ' 1. Citim și salvăm în memoria globală o singură dată
-        FlatEmployeesList = excelModule.ExtractOrgChartData(caleaCatreExcel)
+        _dragDropService = New DragDropService(reassignService)
 
-        ' 2. Desenăm
+        Dim employees = Await _employeeRepository.GetEmployeesAsync()
+        Dim hierarchyErrors As List(Of String) = Nothing
+        Dim hierarchyIsValid As Boolean = validationService.ValidateHierarchy(employees, hierarchyErrors)
+
+        If Not hierarchyIsValid Then
+            MessageBox.Show(String.Join(Environment.NewLine, hierarchyErrors), "Ierarhie invalidă", MessageBoxButton.OK, MessageBoxImage.Warning)
+            Return
+        End If
+
+        FlatEmployeesList = New List(Of Employee)(employees)
+
         RedrawChart()
     End Sub
 
     ' Actualizează metoda RedrawChart cu noul apel
-    Private Sub RedrawChart()
+    Private Sub RedrawChart(Optional useSavedLayout As Boolean = True)
         OrgCanvas.Children.Clear()
         activeConnections.Clear()
         ToateCardurile.Clear()
@@ -100,7 +112,7 @@ Public Class MainWindow
         Next
 
         ' VERIFICĂM DACĂ EXISTĂ FIȘIERUL SALVAT
-        If File.Exists(configFilePath) Then
+        If useSavedLayout AndAlso File.Exists(configFilePath) Then
             DeseneazaDinFisier(finalNodes)
         Else
             Dim layouts = _layoutEngine.GenerateDivisionLayouts(finalNodes)
@@ -108,6 +120,7 @@ Public Class MainWindow
         End If
 
         ConnectLines(finalNodes)
+        AttachDragFinishedHandlers()
     End Sub
 
     Private Sub DeseneazaDinFisier(finalNodes As List(Of OrgChartNode))
@@ -428,6 +441,58 @@ Public Class MainWindow
 
     Private Sub UpdateLines()
         ConnectionManager.UpdateLines(activeConnections)
+    End Sub
+
+    Private Sub AttachDragFinishedHandlers()
+        For Each card As EmployeeCard In ToateCardurile
+            RemoveHandler card.DragFinished, AddressOf OnCardDragFinished_Handler
+            AddHandler card.DragFinished, AddressOf OnCardDragFinished_Handler
+        Next
+    End Sub
+
+    Private Async Sub OnCardDragFinished_Handler(sender As Object, e As EventArgs)
+        If Not IsEditMode OrElse _dragDropService Is Nothing OrElse _employeeRepository Is Nothing Then
+            Return
+        End If
+
+        Dim draggedCard As EmployeeCard = TryCast(sender, EmployeeCard)
+
+        If draggedCard Is Nothing Then
+            Return
+        End If
+
+        ' Multi-selecția modifică numai layoutul.
+        ' Nu reasignăm accidental un singur angajat din selecție.
+        If SelectedCards.Count > 1 AndAlso SelectedCards.Contains(draggedCard) Then
+            Return
+        End If
+
+        Try
+            Dim employeeName As String = draggedCard.NodeData.EmployeeData.FullName
+            Dim newManagerCard As EmployeeCard = Await _dragDropService.CompleteDropAsync(draggedCard, ToateCardurile)
+
+            If newManagerCard Is Nothing Then
+                ' Nu a fost eliberat peste un card:
+                ' păstrăm doar noua poziție vizuală.
+                Return
+            End If
+
+            Dim managerName As String = newManagerCard.NodeData.EmployeeData.FullName
+
+            ' Recitim Excelul după salvarea reasignării.
+            Dim employees = Await _employeeRepository.GetEmployeesAsync()
+            FlatEmployeesList = New List(Of Employee)(employees)
+
+            ' Ierarhia s-a schimbat, deci nu folosim coordonatele vechi.
+            RedrawChart(useSavedLayout:=False)
+
+            MessageBox.Show($"{employeeName} a fost mutat sub {managerName}.", "Reasignare finalizată", MessageBoxButton.OK, MessageBoxImage.Information)
+        Catch ex As Exception
+            MessageBox.Show(ex.Message, "Mutare nepermisă", MessageBoxButton.OK, MessageBoxImage.Warning)
+
+            ' Refacem organigrama pentru a anula vizual mutarea invalidă.
+            RedrawChart()
+        End Try
     End Sub
 
 

@@ -2,7 +2,7 @@
 Imports System.Collections.Generic
 Imports System.Linq
 
-Public Class DataOrganizationModule
+Public Class OrganizationChartService
     Private configEngine As New ConfigurationEngine()
 
     ' --- METODE GENERARE ARBORE SI REGULI AFISARE ---
@@ -40,10 +40,18 @@ Public Class DataOrganizationModule
 
         For Each node In dict.Values
             Dim emp = node.EmployeeData
-            Dim rol = If(emp.RoleNameEN, "").ToUpper()
+            Dim nuAreManagerDirect As Boolean =
+            Not emp.ManagerId.HasValue OrElse emp.ManagerId.Value = -1
 
-            If rol.Contains("SITE MANAGER") OrElse emp.ManagerId = -1 Then
-                roots.Add(node)
+            If nuAreManagerDirect Then
+                ' O persoană fără manager devine rădăcină numai dacă
+                ' există persoane care îl au drept manager direct.
+                If node.Subordinates.Count > 0 Then
+                    roots.Add(node)
+                End If
+
+                ' Marcăm și vizitatorii ca procesați, pentru a nu fi
+                ' atașați ulterior automat unui manager de departament.
                 assigned.Add(emp.EmployeeId)
                 Continue For
             End If

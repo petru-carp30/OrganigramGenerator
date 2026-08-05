@@ -2,7 +2,7 @@
 Imports System.Data.SqlClient
 Imports System.Collections.Generic
 
-Public Class DatabaseModule
+Public Class SqlEmployeeRepository
 
     ' Update with your actual credentials
     Private Const ConnectionString As String = "Server=185.146.86.140;Database=DEVS-AVAX-RO;User Id=YOUR_USER;Password=YOUR_PASSWORD;"
