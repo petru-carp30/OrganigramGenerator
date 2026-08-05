@@ -1,4 +1,4 @@
-﻿Imports System.IO
+Imports System.IO
 Imports System.Windows
 Imports System.Windows.Controls
 Imports System.Windows.Input
@@ -12,13 +12,23 @@ Public Class EmployeeCard
     Public Property UniqueId As String
 
     ' Definirea corectă a delegatului pentru evenimente
-    Public Event CardMoved As EventHandler(Of Point?)
     Public Event CardSelected As EventHandler(Of Boolean)
+    Public Event CardMoved As EventHandler(Of Point)    ' trimite delta: (deltaX, deltaY)
+    Public Event DragFinished As EventHandler          ' semnalează sfârșitul drag
+
+    Private lastMousePos As Point
+
+    Public Property IsEditMode As Boolean = False
 
     Private _isSelected As Boolean = False
+    Private isDragging As Boolean = False
 
     ' NOU: Variabilă care va ține minte culoarea bazei pentru acest card specific
     Private _culoareBaza As SolidColorBrush = New SolidColorBrush(Colors.Gray)
+
+    Public Sub New()
+        InitializeComponent()
+    End Sub
 
     Public Property IsSelected As Boolean
         Get
@@ -41,13 +51,6 @@ Public Class EmployeeCard
             End If
         End Set
     End Property
-
-    Private isDragging As Boolean = False
-    Private clickOffset As Point
-
-    Public Sub New()
-        InitializeComponent()
-    End Sub
 
     Public Sub IncarcaDate(node As OrgChartNode, parentId As Integer)
         NodeData = node
@@ -100,65 +103,111 @@ Public Class EmployeeCard
 
             If Directory.Exists(picsFolder) AndAlso node.EmployeeData IsNot Nothing Then
                 ' Luăm ID-ul angajatului (sau PhotoId, poți folosi EmployeeId dacă PhotoId e gol)
-                Dim targetId = If(node.EmployeeData.PhotoId.HasValue, node.EmployeeData.PhotoId.Value, node.EmployeeData.EmployeeId)
+                Dim targetId As Integer? = Nothing
 
-                ' Căutăm un fișier care începe exact cu "ID_pic_" (ex: "3_pic_")
-                Dim cautareFisier = Directory.GetFiles(picsFolder, $"{targetId}_pic_*.png")
-
-                If cautareFisier.Length > 0 Then
-                    Dim imagePath As String = cautareFisier(0)
-
-                    Dim bitmap As New BitmapImage()
-                    Using stream As New FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                        bitmap.BeginInit()
-                        bitmap.CacheOption = BitmapCacheOption.OnLoad
-                        bitmap.StreamSource = stream
-                        bitmap.EndInit()
-                    End Using
-                    bitmap.Freeze() ' Face imaginea sigură pentru a fi folosită pe mai multe thread-uri în WPF
-
-                    ImgProfile.Source = bitmap
+                If node.EmployeeData.PhotoId.HasValue Then
+                    If node.EmployeeData.PhotoId.Value > 0 Then
+                        targetId = node.EmployeeData.PhotoId.Value
+                    End If
                 Else
-                    ImgProfile.Source = Nothing
+                    targetId = node.EmployeeData.EmployeeId
+                End If
+
+                ImgProfile.Source = Nothing
+
+                If Directory.Exists(picsFolder) AndAlso targetId.HasValue Then
+                    Dim cautareFisier =
+                    Directory.GetFiles(
+                        picsFolder,
+                        $"{targetId.Value}_pic_*.png"
+                    )
+
+                    If cautareFisier.Length > 0 Then
+                        Dim bitmap As New BitmapImage()
+
+                        Using stream As New FileStream(
+                        cautareFisier(0),
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.Read
+                    )
+                            bitmap.BeginInit()
+                            bitmap.CacheOption = BitmapCacheOption.OnLoad
+                            bitmap.StreamSource = stream
+                            bitmap.EndInit()
+                        End Using
+
+                        bitmap.Freeze()
+                        ImgProfile.Source = bitmap
+                    End If
                 End If
             End If
         End If
     End Sub
 
     Protected Overrides Sub OnMouseLeftButtonDown(e As MouseButtonEventArgs)
+        MyBase.OnMouseLeftButtonDown(e)
+
         Dim isCtrlPressed As Boolean = Keyboard.IsKeyDown(Key.LeftCtrl) OrElse Keyboard.IsKeyDown(Key.RightCtrl)
+
         RaiseEvent CardSelected(Me, isCtrlPressed)
 
-        ' Începem mutarea DOAR dacă Modul de Editare este pornit!
-        If MainWindow.IsEditMode Then
-            isDragging = True
-            clickOffset = e.GetPosition(Me)
-            Me.CaptureMouse()
-            Panel.SetZIndex(Me, 999)
-            e.Handled = True
+        If Not IsEditMode Then
+            Return
         End If
+
+        Dim canvasObj As Canvas = TryCast(Me.Parent, Canvas)
+
+        If canvasObj Is Nothing Then
+            Return
+        End If
+
+        isDragging = True
+        lastMousePos = e.GetPosition(canvasObj)
+
+        CaptureMouse()
+        Panel.SetZIndex(Me, 999)
+
+        e.Handled = True
     End Sub
 
     Protected Overrides Sub OnMouseMove(e As MouseEventArgs)
-        If isDragging AndAlso MainWindow.IsEditMode Then
-            Dim canvasObj As Canvas = TryCast(Me.Parent, Canvas)
-            If canvasObj IsNot Nothing Then
-                Dim mousePos = e.GetPosition(canvasObj)
-                RaiseEvent CardMoved(Me, New Point(mousePos.X - clickOffset.X, mousePos.Y - clickOffset.Y))
-            End If
+        MyBase.OnMouseMove(e)
+
+        If Not isDragging OrElse Not IsEditMode Then
+            Return
         End If
+
+        Dim canvasObj As Canvas = TryCast(Me.Parent, Canvas)
+
+        If canvasObj Is Nothing Then
+            Return
+        End If
+
+        Dim currentPosition As Point = e.GetPosition(canvasObj)
+
+        Dim movementDelta As New Point(currentPosition.X - lastMousePos.X, currentPosition.Y - lastMousePos.Y)
+
+        lastMousePos = currentPosition
+
+        RaiseEvent CardMoved(Me, movementDelta)
     End Sub
 
     Protected Overrides Sub OnMouseLeftButtonUp(e As MouseButtonEventArgs)
-        If isDragging Then
-            isDragging = False
-            Me.ReleaseMouseCapture()
-            Panel.SetZIndex(Me, 1)
+        MyBase.OnMouseLeftButtonUp(e)
 
-            ' Când eliberăm cardul, anunțăm MainWindow ca să verifice dacă l-am aruncat peste altcineva
-            RaiseEvent CardMoved(Me, Nothing)
+        If Not isDragging Then
+            Return
         End If
-    End Sub
 
+        isDragging = False
+
+        ReleaseMouseCapture()
+        Panel.SetZIndex(Me, 1)
+
+        RaiseEvent DragFinished(Me, EventArgs.Empty)
+
+        e.Handled = True
+    End Sub
 
 End Class

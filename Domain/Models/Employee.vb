@@ -1,5 +1,4 @@
-﻿' File: Employee.vb
-Public Class Employee
+﻿Public Class Employee
     Public Property EmployeeId As Integer
     Public Property FullName As String
     Public Property DivisionId As Integer?
@@ -16,6 +15,4 @@ Public Class Employee
     Public Property NeedsGrouping As Boolean
     Public Property OrgChartMode As Integer ' -1 = Ignorat, 0 = Grup, 1 = Card Individual
     Public Property CardColorHex As String
-
-    Public Property ApareInOrganigrama As Integer
 End Class
